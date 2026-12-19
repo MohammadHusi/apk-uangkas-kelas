@@ -1,35 +1,42 @@
-import React, { useState, useRef, useEffect } from 'react';
+import { LoginTheme } from "@/constants/login-theme";
+import { useAuth } from "@/context/auth-context";
+import { MaterialIcons } from "@expo/vector-icons";
+import { Image } from "expo-image";
+import { router } from "expo-router";
+import { useEffect, useRef, useState } from "react";
 import {
-  StyleSheet,
-  View,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  ScrollView,
-  KeyboardAvoidingView,
-  Platform,
-  ActivityIndicator,
-  Alert,
-  Modal,
-  Animated,
-  Easing,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { MaterialIcons } from '@expo/vector-icons';
-import { Image } from 'expo-image';
-import { router } from 'expo-router';
-import { LoginTheme } from '@/constants/login-theme';
-import { useAuth } from '@/context/auth-context';
+    ActivityIndicator,
+    Alert,
+    Animated,
+    Easing,
+    KeyboardAvoidingView,
+    Modal,
+    Platform,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TextInput,
+    TouchableOpacity,
+    View,
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 const { colors } = LoginTheme;
 
 export default function LoginScreen() {
-  const { loginStudent, registerStudent, resetBendaharaAccount } = useAuth();
-  const [role, setRole] = useState<'mahasiswa' | 'bendahara'>('mahasiswa');
+  const {
+    loginStudent,
+    registerStudent,
+    resetBendaharaAccount,
+    registeredStudents,
+    setCurrentStudent,
+    lockoutRemainingSeconds,
+  } = useAuth();
+  const [role, setRole] = useState<"mahasiswa" | "bendahara">("mahasiswa");
 
   // Mahasiswa states
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [mhsError, setMhsError] = useState<string | null>(null);
   const [isMhsSubmitting, setIsMhsSubmitting] = useState(false);
@@ -38,35 +45,35 @@ export default function LoginScreen() {
 
   // Cool Fullscreen Loading State
   const [isTransitioning, setIsTransitioning] = useState(false);
-  const [loadingStep, setLoadingStep] = useState('Memverifikasi Akun...');
+  const [loadingStep, setLoadingStep] = useState("Memverifikasi Akun...");
   const spinAnim = useRef(new Animated.Value(0)).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const fadeAnim = useRef(new Animated.Value(0)).current;
 
   // Form Registrasi States
-  const [regName, setRegName] = useState('');
-  const [regNim, setRegNim] = useState('');
-  const [regPassword, setRegPassword] = useState('');
+  const [regName, setRegName] = useState("");
+  const [regNim, setRegNim] = useState("");
+  const [regPassword, setRegPassword] = useState("");
   const [regShowPassword, setRegShowPassword] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
   const [isRegSubmitting, setIsRegSubmitting] = useState(false);
 
   // Bendahara states
-  const [pin, setPin] = useState('');
+  const [pin, setPin] = useState("");
   const [isBndSubmitting, setIsBndSubmitting] = useState(false);
   const [isBndSuccess, setIsBndSuccess] = useState(false);
 
   const handleRegisterSubmit = async () => {
     if (!regName.trim() || !regNim.trim() || !regPassword.trim()) {
-      setRegError('Mohon isi semua data (Nama, NIM, dan Password).');
+      setRegError("Mohon isi semua data (Nama, NIM, dan Password).");
       return;
     }
     if (regNim.trim().length < 8) {
-      setRegError('Nomor NIM minimal 8 digit angka.');
+      setRegError("Nomor NIM minimal 8 digit angka.");
       return;
     }
     if (regPassword.trim().length < 6) {
-      setRegError('Password minimal 6 karakter.');
+      setRegError("Password minimal 6 karakter.");
       return;
     }
 
@@ -75,46 +82,54 @@ export default function LoginScreen() {
 
     const registeredName = regName.trim();
     const registeredNim = regNim.trim();
-    const generatedUsername = registeredName.toLowerCase().split(' ')[0] + registeredNim.slice(-3);
+    const generatedUsername =
+      registeredName.toLowerCase().split(" ")[0] + registeredNim.slice(-3);
 
     const regResult = await registerStudent({
       name: registeredName,
       nim: registeredNim,
       username: generatedUsername,
       password: regPassword.trim(),
-      role: 'mahasiswa',
+      role: "mahasiswa",
     });
 
     setIsRegSubmitting(false);
 
     if (!regResult.success) {
-      setRegError(regResult.message || `NIM ${registeredNim} sudah pernah terdaftar di sistem.`);
+      setRegError(
+        regResult.message ||
+          `NIM ${registeredNim} sudah pernah terdaftar di sistem.`,
+      );
       return;
     }
 
     setIsRegisterModalOpen(false);
-    setRegName('');
-    setRegNim('');
-    setRegPassword('');
+    setRegName("");
+    setRegNim("");
+    setRegPassword("");
 
     Alert.alert(
-      'Pendaftaran Berhasil! 🎉',
+      "Pendaftaran Berhasil! 🎉",
       `Selamat datang ${registeredName}! Akun Anda telah terdaftar.\nUsername Anda: ${generatedUsername}`,
       [
         {
-          text: 'Masuk ke Dashboard',
+          text: "Masuk ke Dashboard",
           onPress: () => {
             router.replace({
-              pathname: '/dashboard',
-              params: { name: registeredName, nim: registeredNim, username: generatedUsername },
+              pathname: "/dashboard",
+              params: {
+                name: registeredName,
+                nim: registeredNim,
+                username: generatedUsername,
+              },
             });
           },
         },
-      ]
+      ],
     );
   };
 
-  const handleRoleChange = (newRole: 'mahasiswa' | 'bendahara') => {
+  const handleRoleChange = (newRole: "mahasiswa" | "bendahara") => {
     setRole(newRole);
     setMhsError(null);
   };
@@ -134,7 +149,7 @@ export default function LoginScreen() {
           duration: 1200,
           easing: Easing.linear,
           useNativeDriver: true,
-        })
+        }),
       );
 
       const pulseAnimation = Animated.loop(
@@ -151,7 +166,7 @@ export default function LoginScreen() {
             easing: Easing.inOut(Easing.ease),
             useNativeDriver: true,
           }),
-        ])
+        ]),
       );
 
       spinAnimation.start();
@@ -168,51 +183,35 @@ export default function LoginScreen() {
     }
   }, [isTransitioning]);
 
-  const handleMahasiswaSubmit = () => {
+  const handleMahasiswaSubmit = async () => {
+    if (lockoutRemainingSeconds > 0) {
+      setMhsError(
+        `Login terkunci. Mohon tunggu ${lockoutRemainingSeconds} detik lagi.`,
+      );
+      return;
+    }
+
     if (!username.trim() || !password.trim()) {
-      setMhsError('Gagal Masuk: Mohon lengkapi Username / NIM dan Password Anda sebelum melanjutkan.');
+      setMhsError(
+        "Gagal Masuk: Mohon lengkapi Username / NIM dan Password Anda sebelum melanjutkan.",
+      );
       return;
     }
 
     setMhsError(null);
     setIsMhsSubmitting(true);
 
-    setTimeout(async () => {
-      // Validasi apakah akun sudah terdaftar
-      const result = await loginStudent(username.trim(), password.trim());
+    // Validasi apakah akun sudah terdaftar & cek rate-limiting di PostgreSQL
+    const result = await loginStudent(username.trim(), password.trim());
+    setIsMhsSubmitting(false);
 
-      setIsMhsSubmitting(false);
+    if (!result.success) {
+      setMhsError(result.message || "Akun ini belum terdaftar di sistem.");
+      return;
+    }
 
-      if (!result.success) {
-        setMhsError(result.message || 'Akun ini belum terdaftar di sistem.');
-        return;
-      }
-
-      // Mulai Animasi Reload Keren (Loading Screen Transisi)
-      setIsTransitioning(true);
-      setLoadingStep('Memverifikasi Identitas...');
-
-      setTimeout(() => {
-        setLoadingStep('Sinkronisasi Kas Kelas...');
-      }, 700);
-
-      setTimeout(() => {
-        setLoadingStep('Menyiapkan Beranda...');
-      }, 1400);
-
-      setTimeout(() => {
-        setIsTransitioning(false);
-        const loggedStudent = result.student!;
-        router.replace({
-          pathname: '/dashboard',
-          params: {
-            name: loggedStudent.name,
-            nim: loggedStudent.nim,
-            username: loggedStudent.username,
-          },
-        });
-      }, 2000);
-    }, 400);
+    setIsMhsSuccess(true);
+    router.replace("/dashboard");
   };
 
   const pressPin = (digit: string) => {
@@ -228,22 +227,32 @@ export default function LoginScreen() {
   };
 
   const pressBiometric = () => {
-    setPin('123456');
+    setPin("123456");
   };
 
   const handleBendaharaSubmit = () => {
     if (pin.length < 6) {
-      Alert.alert('PIN Tidak Lengkap', 'Silakan masukkan 6 digit PIN kas.');
+      Alert.alert("PIN Tidak Lengkap", "Silakan masukkan 6 digit PIN kas.");
       return;
     }
 
     setIsBndSubmitting(true);
     setTimeout(() => {
+      // Pastikan akun bendahara diset sebagai current student
+      const bnd = registeredStudents.find((s) => s.role === "bendahara") || {
+        id: "bnd-1",
+        name: "Mohammad Husi",
+        nim: "1234567890",
+        username: "bendahara",
+        password: "password123",
+        role: "bendahara" as const,
+      };
+      setCurrentStudent(bnd);
       setIsBndSubmitting(false);
       setIsBndSuccess(true);
       setTimeout(() => {
         setIsBndSuccess(false);
-        router.replace('/dashboard');
+        router.replace("/bendahara");
       }, 500);
     }, 700);
   };
@@ -251,8 +260,8 @@ export default function LoginScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 20}
         style={styles.keyboardView}
       >
         <ScrollView
@@ -265,7 +274,7 @@ export default function LoginScreen() {
           <View style={styles.brandContainer}>
             <View style={styles.logoWrapper}>
               <Image
-                source={require('../../assets/images/uang-kas-kelas-logo.png')}
+                source={require("../../assets/images/uang-kas-kelas-logo.png")}
                 style={styles.logoBanner}
                 contentFit="contain"
               />
@@ -276,12 +285,43 @@ export default function LoginScreen() {
 
           {/* Mahasiswa Login Form Panel */}
           <View style={styles.panelContainer}>
-            {mhsError && (
+            {lockoutRemainingSeconds > 0 ? (
+              <View
+                style={[
+                  styles.errorBanner,
+                  { backgroundColor: "#ffebee", borderColor: "#ef5350" },
+                ]}
+              >
+                <MaterialIcons
+                  name="lock-clock"
+                  size={20}
+                  color={colors.error}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.errorBannerText, { fontWeight: "700" }]}>
+                    Akun Dikunci Sementara!
+                  </Text>
+                  <Text
+                    style={[
+                      styles.errorBannerText,
+                      { fontSize: 12, marginTop: 2 },
+                    ]}
+                  >
+                    Terlalu banyak percobaan gagal. Silakan tunggu{" "}
+                    {lockoutRemainingSeconds} detik sebelum mencoba lagi.
+                  </Text>
+                </View>
+              </View>
+            ) : mhsError ? (
               <View style={styles.errorBanner}>
-                <MaterialIcons name="error-outline" size={18} color={colors.error} />
+                <MaterialIcons
+                  name="error-outline"
+                  size={18}
+                  color={colors.error}
+                />
                 <Text style={styles.errorBannerText}>{mhsError}</Text>
               </View>
-            )}
+            ) : null}
 
             <View style={styles.formCard}>
               {/* Username Input */}
@@ -311,13 +351,23 @@ export default function LoginScreen() {
                     autoCapitalize="none"
                   />
                   {mhsError && !username.trim() && (
-                    <MaterialIcons name="error" size={18} color={colors.error} />
+                    <MaterialIcons
+                      name="error"
+                      size={18}
+                      color={colors.error}
+                    />
                   )}
                 </View>
                 {mhsError && !username.trim() && (
                   <View style={styles.fieldErrorRow}>
-                    <MaterialIcons name="warning" size={13} color={colors.error} />
-                    <Text style={styles.fieldErrorText}>Username wajib diisi</Text>
+                    <MaterialIcons
+                      name="warning"
+                      size={13}
+                      color={colors.error}
+                    />
+                    <Text style={styles.fieldErrorText}>
+                      Username wajib diisi
+                    </Text>
                   </View>
                 )}
               </View>
@@ -328,7 +378,9 @@ export default function LoginScreen() {
                 <View
                   style={[
                     styles.inputWrapper,
-                    mhsError && (!password.trim() || password.trim().length < 6) && styles.inputWrapperError,
+                    mhsError &&
+                      (!password.trim() || password.trim().length < 4) &&
+                      styles.inputWrapperError,
                   ]}
                 >
                   <MaterialIcons
@@ -354,20 +406,25 @@ export default function LoginScreen() {
                     hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                   >
                     <MaterialIcons
-                      name={showPassword ? 'visibility' : 'visibility-off'}
+                      name={showPassword ? "visibility" : "visibility-off"}
                       size={20}
                       color={colors.onSurfaceVariant}
                     />
                   </TouchableOpacity>
                 </View>
-                {mhsError && (!password.trim() || password.trim().length < 6) && (
-                  <View style={styles.fieldErrorRow}>
-                    <MaterialIcons name="warning" size={13} color={colors.error} />
-                    <Text style={styles.fieldErrorText}>
-                      Password wajib diisi (minimal 6 karakter)
-                    </Text>
-                  </View>
-                )}
+                {mhsError &&
+                  (!password.trim() || password.trim().length < 4) && (
+                    <View style={styles.fieldErrorRow}>
+                      <MaterialIcons
+                        name="warning"
+                        size={13}
+                        color={colors.error}
+                      />
+                      <Text style={styles.fieldErrorText}>
+                        Password wajib diisi (minimal 4 karakter)
+                      </Text>
+                    </View>
+                  )}
               </View>
 
               {/* Submit Button */}
@@ -375,24 +432,51 @@ export default function LoginScreen() {
                 style={[
                   styles.primaryButton,
                   isMhsSuccess && styles.successButton,
+                  lockoutRemainingSeconds > 0 && {
+                    backgroundColor: "#b0bec5",
+                    opacity: 0.7,
+                  },
                 ]}
                 onPress={handleMahasiswaSubmit}
-                disabled={isMhsSubmitting}
+                disabled={isMhsSubmitting || lockoutRemainingSeconds > 0}
                 activeOpacity={0.85}
               >
                 {isMhsSubmitting ? (
                   <>
                     <ActivityIndicator size="small" color={colors.onPrimary} />
-                    <Text style={styles.primaryButtonText}>Memverifikasi Akun...</Text>
+                    <Text style={styles.primaryButtonText}>
+                      Memverifikasi Akun...
+                    </Text>
                   </>
                 ) : isMhsSuccess ? (
                   <>
-                    <MaterialIcons name="check-circle" size={20} color={colors.onPrimary} />
-                    <Text style={styles.primaryButtonText}>Berhasil Masuk!</Text>
+                    <MaterialIcons
+                      name="check-circle"
+                      size={20}
+                      color={colors.onPrimary}
+                    />
+                    <Text style={styles.primaryButtonText}>
+                      Berhasil Masuk!
+                    </Text>
+                  </>
+                ) : lockoutRemainingSeconds > 0 ? (
+                  <>
+                    <MaterialIcons
+                      name="timer"
+                      size={20}
+                      color={colors.onPrimary}
+                    />
+                    <Text style={styles.primaryButtonText}>
+                      Terkunci ({lockoutRemainingSeconds}s)
+                    </Text>
                   </>
                 ) : (
                   <>
-                    <MaterialIcons name="login" size={20} color={colors.onPrimary} />
+                    <MaterialIcons
+                      name="login"
+                      size={20}
+                      color={colors.onPrimary}
+                    />
                     <Text style={styles.primaryButtonText}>Masuk Sekarang</Text>
                   </>
                 )}
@@ -404,11 +488,15 @@ export default function LoginScreen() {
               <Text style={styles.footerRegisterText}>Belum punya akun?</Text>
               <TouchableOpacity
                 activeOpacity={0.7}
-                onPress={() => router.push('/register')}
+                onPress={() => router.push("/register")}
                 style={styles.registerLinkBtn}
               >
                 <Text style={styles.registerLinkText}>Daftar Akun Baru</Text>
-                <MaterialIcons name="arrow-forward" size={14} color={colors.primary} />
+                <MaterialIcons
+                  name="arrow-forward"
+                  size={14}
+                  color={colors.primary}
+                />
               </TouchableOpacity>
             </View>
           </View>
@@ -422,7 +510,11 @@ export default function LoginScreen() {
             <View style={styles.registerModalHeader}>
               <View style={styles.registerHeaderLeft}>
                 <View style={styles.registerIconCircle}>
-                  <MaterialIcons name="person-add" size={20} color={colors.primary} />
+                  <MaterialIcons
+                    name="person-add"
+                    size={20}
+                    color={colors.primary}
+                  />
                 </View>
                 <Text style={styles.registerModalTitle}>Daftar Akun Baru</Text>
               </View>
@@ -439,7 +531,11 @@ export default function LoginScreen() {
 
             {regError && (
               <View style={styles.regErrorBanner}>
-                <MaterialIcons name="error-outline" size={16} color={colors.error} />
+                <MaterialIcons
+                  name="error-outline"
+                  size={16}
+                  color={colors.error}
+                />
                 <Text style={styles.regErrorText}>{regError}</Text>
               </View>
             )}
@@ -449,7 +545,12 @@ export default function LoginScreen() {
               <View style={styles.regInputGroup}>
                 <Text style={styles.regLabel}>Nama Siswa / Mahasiswa</Text>
                 <View style={styles.regInputWrapper}>
-                  <MaterialIcons name="person" size={18} color={colors.onSurfaceVariant} style={{ marginRight: 8 }} />
+                  <MaterialIcons
+                    name="person"
+                    size={18}
+                    color={colors.onSurfaceVariant}
+                    style={{ marginRight: 8 }}
+                  />
                   <TextInput
                     style={styles.regTextInput}
                     placeholder="Masukkan nama lengkap"
@@ -468,7 +569,12 @@ export default function LoginScreen() {
               <View style={styles.regInputGroup}>
                 <Text style={styles.regLabel}>Nomor NIS / NIM</Text>
                 <View style={styles.regInputWrapper}>
-                  <MaterialIcons name="tag" size={18} color={colors.onSurfaceVariant} style={{ marginRight: 8 }} />
+                  <MaterialIcons
+                    name="tag"
+                    size={18}
+                    color={colors.onSurfaceVariant}
+                    style={{ marginRight: 8 }}
+                  />
                   <TextInput
                     style={styles.regTextInput}
                     placeholder="Masukkan nomor NIS atau NIM"
@@ -487,7 +593,12 @@ export default function LoginScreen() {
               <View style={styles.regInputGroup}>
                 <Text style={styles.regLabel}>Password</Text>
                 <View style={styles.regInputWrapper}>
-                  <MaterialIcons name="lock-outline" size={18} color={colors.onSurfaceVariant} style={{ marginRight: 8 }} />
+                  <MaterialIcons
+                    name="lock-outline"
+                    size={18}
+                    color={colors.onSurfaceVariant}
+                    style={{ marginRight: 8 }}
+                  />
                   <TextInput
                     style={styles.regTextInput}
                     placeholder="Buat password akun"
@@ -504,7 +615,7 @@ export default function LoginScreen() {
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
                     <MaterialIcons
-                      name={regShowPassword ? 'visibility' : 'visibility-off'}
+                      name={regShowPassword ? "visibility" : "visibility-off"}
                       size={18}
                       color={colors.onSurfaceVariant}
                     />
@@ -523,8 +634,14 @@ export default function LoginScreen() {
                   <ActivityIndicator size="small" color={colors.onPrimary} />
                 ) : (
                   <>
-                    <MaterialIcons name="how-to-reg" size={18} color={colors.onPrimary} />
-                    <Text style={styles.btnSubmitRegisterText}>Daftarkan Akun</Text>
+                    <MaterialIcons
+                      name="how-to-reg"
+                      size={18}
+                      color={colors.onPrimary}
+                    />
+                    <Text style={styles.btnSubmitRegisterText}>
+                      Daftarkan Akun
+                    </Text>
                   </>
                 )}
               </TouchableOpacity>
@@ -539,7 +656,7 @@ export default function LoginScreen() {
           <View style={styles.greenReloadContent}>
             <View style={styles.greenReloadLogoBadge}>
               <Image
-                source={require('../../assets/images/uang-kas-kelas-logo.png')}
+                source={require("../../assets/images/uang-kas-kelas-logo.png")}
                 style={styles.greenReloadLogo}
                 contentFit="contain"
               />
@@ -566,19 +683,19 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     flexGrow: 1,
-    justifyContent: 'center',
+    justifyContent: "center",
     paddingHorizontal: 18,
     paddingTop: 8,
     paddingBottom: 20,
   },
   brandContainer: {
-    alignItems: 'center',
+    alignItems: "center",
     paddingTop: 4,
     paddingBottom: 14,
   },
   logoWrapper: {
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
     marginBottom: 2,
   },
   logoBanner: {
@@ -587,18 +704,18 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     fontSize: 20,
-    fontWeight: '800',
-    color: '#064e3b',
+    fontWeight: "800",
+    color: "#064e3b",
     marginTop: 2,
-    textAlign: 'center',
+    textAlign: "center",
     letterSpacing: -0.3,
   },
   subtext: {
     fontSize: 12.5,
-    color: '#64748b',
+    color: "#64748b",
     marginTop: 2,
-    textAlign: 'center',
-    fontWeight: '500',
+    textAlign: "center",
+    fontWeight: "500",
   },
   panelContainer: {
     gap: 12,
@@ -609,25 +726,25 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 14,
     padding: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     gap: 8,
   },
   errorBannerText: {
     flex: 1,
     fontSize: 12,
     color: colors.error,
-    fontWeight: '500',
+    fontWeight: "500",
     lineHeight: 16,
   },
   formCard: {
-    backgroundColor: '#ffffff',
+    backgroundColor: "#ffffff",
     paddingHorizontal: 20,
     paddingVertical: 18,
     borderRadius: 22,
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-    shadowColor: '#0f172a',
+    borderColor: "#e2e8f0",
+    shadowColor: "#0f172a",
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.06,
     shadowRadius: 16,
@@ -638,18 +755,18 @@ const styles = StyleSheet.create({
   },
   inputLabel: {
     fontSize: 12.5,
-    fontWeight: '700',
-    color: '#1e293b',
+    fontWeight: "700",
+    color: "#1e293b",
     marginBottom: 6,
   },
   inputWrapper: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     height: 50,
     borderRadius: 14,
     borderWidth: 1.5,
-    borderColor: '#e2e8f0',
-    backgroundColor: '#f8fafc',
+    borderColor: "#e2e8f0",
+    backgroundColor: "#f8fafc",
     paddingHorizontal: 14,
   },
   inputWrapperError: {
@@ -662,67 +779,67 @@ const styles = StyleSheet.create({
   textInput: {
     flex: 1,
     fontSize: 14,
-    color: '#0f172a',
+    color: "#0f172a",
     paddingVertical: 0,
-    fontWeight: '500',
+    fontWeight: "500",
   },
   fieldErrorRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     gap: 4,
     marginTop: 6,
   },
   fieldErrorText: {
     fontSize: 11,
     color: colors.error,
-    fontWeight: '500',
+    fontWeight: "500",
   },
   primaryButton: {
     height: 50,
     borderRadius: 14,
-    backgroundColor: '#006c49',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+    backgroundColor: "#006c49",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
     gap: 8,
     marginTop: 6,
-    shadowColor: '#006c49',
+    shadowColor: "#006c49",
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.25,
     shadowRadius: 8,
     elevation: 3,
   },
   successButton: {
-    backgroundColor: '#10b981',
+    backgroundColor: "#10b981",
   },
   primaryButtonText: {
-    color: '#ffffff',
+    color: "#ffffff",
     fontSize: 15,
-    fontWeight: '700',
+    fontWeight: "700",
     letterSpacing: 0.2,
   },
   footerRegisterRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
     gap: 6,
     marginTop: 8,
     paddingVertical: 8,
   },
   footerRegisterText: {
     fontSize: 13,
-    color: '#64748b',
-    fontWeight: '500',
+    color: "#64748b",
+    fontWeight: "500",
   },
   registerLinkBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     gap: 3,
   },
   registerLinkText: {
     fontSize: 13,
-    fontWeight: '700',
-    color: '#006c49',
+    fontWeight: "700",
+    color: "#006c49",
   },
   quickAccountBox: {
     marginTop: 18,
@@ -732,20 +849,20 @@ const styles = StyleSheet.create({
   },
   quickAccountTitle: {
     fontSize: 11,
-    fontWeight: '700',
+    fontWeight: "700",
     color: colors.onSurfaceVariant,
     marginBottom: 8,
-    textTransform: 'uppercase',
+    textTransform: "uppercase",
     letterSpacing: 0.5,
   },
   quickAccountRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+    flexDirection: "row",
+    flexWrap: "wrap",
     gap: 8,
   },
   quickAccountChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     gap: 6,
     paddingVertical: 7,
     paddingHorizontal: 10,
@@ -756,7 +873,7 @@ const styles = StyleSheet.create({
   },
   quickAccountChipText: {
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: "600",
     color: colors.onSurface,
   },
   footerLinkRow: {
@@ -764,30 +881,30 @@ const styles = StyleSheet.create({
     paddingTop: 14,
     borderTopWidth: 1,
     borderTopColor: colors.surfaceContainerHigh,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
   },
   footerLinkSub: {
     fontSize: 12,
     color: colors.onSurfaceVariant,
   },
   registerBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     gap: 4,
   },
   registerBtnText: {
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: "600",
     color: colors.primary,
   },
   securityBanner: {
     backgroundColor: colors.surfaceContainer,
     borderRadius: 16,
     padding: 14,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
+    flexDirection: "row",
+    alignItems: "flex-start",
     gap: 12,
   },
   securityIconBox: {
@@ -795,20 +912,20 @@ const styles = StyleSheet.create({
     height: 36,
     borderRadius: 10,
     backgroundColor: colors.secondary,
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
   },
   securityTextWrapper: {
     flex: 1,
   },
   securityTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     gap: 6,
   },
   securityTitle: {
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: "600",
     color: colors.onSurface,
   },
   securitySubtitle: {
@@ -819,20 +936,20 @@ const styles = StyleSheet.create({
   },
   pinHeader: {
     fontSize: 14,
-    fontWeight: '600',
+    fontWeight: "600",
     color: colors.onSurface,
-    textAlign: 'center',
+    textAlign: "center",
     marginBottom: 2,
   },
   pinSubHeader: {
     fontSize: 12,
     color: colors.onSurfaceVariant,
-    textAlign: 'center',
+    textAlign: "center",
     marginBottom: 20,
   },
   pinDotsRow: {
-    flexDirection: 'row',
-    justifyContent: 'center',
+    flexDirection: "row",
+    justifyContent: "center",
     gap: 12,
     marginBottom: 24,
   },
@@ -853,37 +970,37 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceContainerHigh,
   },
   keypadGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
     rowGap: 10,
-    width: '100%',
+    width: "100%",
     maxWidth: 260,
-    alignSelf: 'center',
+    alignSelf: "center",
     marginBottom: 20,
   },
   keypadKey: {
-    width: '30%',
+    width: "30%",
     height: 44,
     borderRadius: 12,
     backgroundColor: colors.surfaceContainerLow,
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
   },
   keypadDigit: {
     fontSize: 18,
-    fontWeight: '600',
+    fontWeight: "600",
     color: colors.onSurface,
   },
   bendaharaButton: {
     height: 48,
     borderRadius: 12,
     backgroundColor: colors.secondary,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
     gap: 8,
-    width: '100%',
+    width: "100%",
     shadowColor: colors.secondary,
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.2,
@@ -893,11 +1010,11 @@ const styles = StyleSheet.create({
   bendaharaButtonText: {
     color: colors.onSecondary,
     fontSize: 14,
-    fontWeight: '600',
+    fontWeight: "600",
   },
   footerContainer: {
     paddingTop: 24,
-    alignItems: 'center',
+    alignItems: "center",
   },
   footerText: {
     fontSize: 11,
@@ -906,50 +1023,50 @@ const styles = StyleSheet.create({
   },
   registerModalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(11, 28, 48, 0.55)',
-    alignItems: 'center',
-    justifyContent: 'center',
+    backgroundColor: "rgba(11, 28, 48, 0.55)",
+    alignItems: "center",
+    justifyContent: "center",
     paddingHorizontal: 20,
   },
   registerModalBox: {
-    width: '100%',
+    width: "100%",
     maxWidth: 360,
     backgroundColor: colors.surfaceContainerLowest,
     borderRadius: 24,
     padding: 20,
-    shadowColor: '#000',
+    shadowColor: "#000",
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.15,
     shadowRadius: 16,
     elevation: 8,
   },
   registerModalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     marginBottom: 14,
   },
   registerHeaderLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     gap: 10,
   },
   registerIconCircle: {
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: 'rgba(111, 251, 190, 0.35)',
-    alignItems: 'center',
-    justifyContent: 'center',
+    backgroundColor: "rgba(111, 251, 190, 0.35)",
+    alignItems: "center",
+    justifyContent: "center",
   },
   registerModalTitle: {
     fontSize: 16,
-    fontWeight: '700',
+    fontWeight: "700",
     color: colors.onSurface,
   },
   regErrorBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     gap: 6,
     backgroundColor: colors.errorBg,
     borderWidth: 1,
@@ -962,7 +1079,7 @@ const styles = StyleSheet.create({
   regErrorText: {
     fontSize: 11,
     color: colors.error,
-    fontWeight: '500',
+    fontWeight: "500",
     flex: 1,
   },
   regFormBody: {
@@ -973,12 +1090,12 @@ const styles = StyleSheet.create({
   },
   regLabel: {
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: "600",
     color: colors.onSurface,
   },
   regInputWrapper: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: "row",
+    alignItems: "center",
     height: 44,
     borderRadius: 12,
     borderWidth: 1.5,
@@ -995,9 +1112,9 @@ const styles = StyleSheet.create({
     height: 46,
     borderRadius: 12,
     backgroundColor: colors.primary,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
     gap: 6,
     marginTop: 6,
     shadowColor: colors.primary,
@@ -1008,28 +1125,28 @@ const styles = StyleSheet.create({
   },
   btnSubmitRegisterText: {
     fontSize: 13,
-    fontWeight: '700',
+    fontWeight: "700",
     color: colors.onPrimary,
   },
   // Elegant Emerald Green Reload Screen Styles
   greenReloadContainer: {
     flex: 1,
-    backgroundColor: '#006c49',
-    alignItems: 'center',
-    justifyContent: 'center',
+    backgroundColor: "#006c49",
+    alignItems: "center",
+    justifyContent: "center",
   },
   greenReloadContent: {
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
     paddingHorizontal: 24,
     gap: 28,
   },
   greenReloadLogoBadge: {
-    backgroundColor: '#ffffff',
+    backgroundColor: "#ffffff",
     paddingHorizontal: 20,
     paddingVertical: 14,
     borderRadius: 24,
-    shadowColor: '#000',
+    shadowColor: "#000",
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.18,
     shadowRadius: 14,
@@ -1040,15 +1157,15 @@ const styles = StyleSheet.create({
     height: 85,
   },
   greenSpinnerBox: {
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
     gap: 14,
   },
   greenReloadText: {
     fontSize: 15,
-    fontWeight: '700',
-    color: '#ffffff',
-    textAlign: 'center',
+    fontWeight: "700",
+    color: "#ffffff",
+    textAlign: "center",
     letterSpacing: 0.2,
   },
 });

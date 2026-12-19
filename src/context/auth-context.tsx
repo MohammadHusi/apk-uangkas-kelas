@@ -1,383 +1,342 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+    ApiError,
+    ApiStudent,
+    authApi,
+    getStoredAuthToken,
+    setStoredAuthToken,
+    studentsApi,
+} from "@/services/api";
+import React, {
+    createContext,
+    useCallback,
+    useContext,
+    useEffect,
+    useState,
+} from "react";
+import { AppState, Platform } from "react-native";
 
-export interface RegisteredStudent {
-  id: string;
-  name: string;
-  nim: string;
-  username: string;
+export type RegisteredStudent = ApiStudent & {
   password?: string;
-  role: 'mahasiswa' | 'bendahara';
-}
+};
 
 interface AuthContextType {
   registeredStudents: RegisteredStudent[];
   currentStudent: RegisteredStudent | null;
   hasBendaharaRegistered: boolean;
-  registerStudent: (student: Omit<RegisteredStudent, 'id'>) => Promise<{ success: boolean; message?: string }>;
-  loginStudent: (identifier: string, pass: string) => Promise<{ success: boolean; message?: string; student?: RegisteredStudent }>;
-  updateStudent: (id: string, data: Partial<RegisteredStudent>) => Promise<{ success: boolean; message?: string }>;
-  deleteStudent: (id: string) => Promise<{ success: boolean; message?: string }>;
+  isLoaded: boolean;
+  lockoutRemainingSeconds: number;
+  registerStudent: (
+    student: Omit<RegisteredStudent, "id">,
+    options?: { autoLogin?: boolean; deferSessionState?: boolean },
+  ) => Promise<{
+    success: boolean;
+    message?: string;
+    student?: RegisteredStudent;
+  }>;
+  loginStudent: (
+    identifier: string,
+    pass: string,
+  ) => Promise<{
+    success: boolean;
+    message?: string;
+    student?: RegisteredStudent;
+    remainingSeconds?: number;
+    attemptsLeft?: number;
+  }>;
+  updateStudent: (
+    id: string,
+    data: Partial<RegisteredStudent>,
+  ) => Promise<{ success: boolean; message?: string }>;
+  deleteStudent: (
+    id: string,
+  ) => Promise<{ success: boolean; message?: string }>;
+  refreshStudents: () => Promise<void>;
   clearAllRegisteredStudents: () => Promise<void>;
   resetBendaharaAccount: () => Promise<void>;
   setCurrentStudent: (student: RegisteredStudent | null) => void;
   logout: () => Promise<void>;
 }
 
-const STORAGE_KEY_AUTH = '@cash_kelas_registered_students';
-const STORAGE_KEY_CURRENT_USER = '@cash_kelas_current_user';
-
-// Data Awal: Hanya Akun Bendahara Default (Mahasiswa bersih untuk testing pendaftaran baru)
-export const INITIAL_REGISTERED_STUDENTS: RegisteredStudent[] = [
-  {
-    id: 'bnd-1',
-    name: 'Mohammad Husi',
-    nim: '1234567890',
-    username: 'bendahara',
-    password: 'password123',
-    role: 'bendahara',
-  },
-];
-
 const AuthContext = createContext<AuthContextType>({
-  registeredStudents: INITIAL_REGISTERED_STUDENTS,
+  registeredStudents: [],
   currentStudent: null,
-  hasBendaharaRegistered: true,
+  hasBendaharaRegistered: false,
+  isLoaded: false,
+  lockoutRemainingSeconds: 0,
   registerStudent: async () => ({ success: false }),
   loginStudent: async () => ({ success: false }),
   updateStudent: async () => ({ success: false }),
   deleteStudent: async () => ({ success: false }),
+  refreshStudents: async () => {},
   clearAllRegisteredStudents: async () => {},
   resetBendaharaAccount: async () => {},
   setCurrentStudent: () => {},
   logout: async () => {},
 });
 
-export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [registeredStudents, setRegisteredStudents] = useState<RegisteredStudent[]>(INITIAL_REGISTERED_STUDENTS);
-  const [currentStudent, setCurrentStudent] = useState<RegisteredStudent | null>(null);
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
+  const [registeredStudents, setRegisteredStudents] = useState<
+    RegisteredStudent[]
+  >([]);
+  const [currentStudent, setCurrentStudentState] =
+    useState<RegisteredStudent | null>(null);
+  const [hasBendaharaRegistered, setHasBendaharaRegistered] = useState(false);
   const [isLoaded, setIsLoaded] = useState(false);
+  const [lockoutRemainingSeconds, setLockoutRemainingSeconds] = useState(0);
 
-  // Status apakah bendahara sudah terdaftar (hanya boleh maksimal 1 bendahara)
-  const hasBendaharaRegistered = registeredStudents.some((s) => s.role === 'bendahara');
+  const refreshStudents = useCallback(async () => {
+    try {
+      const [bootstrapRes, studentsRes] = await Promise.all([
+        authApi.bootstrap().catch(() => null),
+        studentsApi.getAll(),
+      ]);
+      setRegisteredStudents(studentsRes.students);
+      if (bootstrapRes) {
+        setHasBendaharaRegistered(bootstrapRes.hasBendaharaRegistered);
+      } else {
+        setHasBendaharaRegistered(
+          studentsRes.students.some((s) => s.role === "bendahara"),
+        );
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        await setStoredAuthToken(null);
+        setCurrentStudentState(null);
+        setRegisteredStudents([]);
+      } else {
+        console.error("Gagal menyegarkan data mahasiswa:", error);
+      }
+    }
+  }, []);
 
-  // 1. Muat data akun terdaftar dan session login terakhir dari penyimpanan lokal
   useEffect(() => {
-    const loadData = async () => {
+    const bootstrapSession = async () => {
       try {
-        const stored = await AsyncStorage.getItem(STORAGE_KEY_AUTH);
-        const storedUser = await AsyncStorage.getItem(STORAGE_KEY_CURRENT_USER);
-
-        if (stored) {
-          const parsed = JSON.parse(stored);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            // Bersihkan data dummy bawaan lama dari penyimpanan (id '1'..'6')
-            const cleanedList = parsed.filter(
-              (s: any) =>
-                s.role === 'bendahara' ||
-                !['1', '2', '3', '4', '5', '6', '023'].includes(s.id)
-            );
-
-            // Pastikan jika ada akun bendahara yang terdaftar, kredensialnya diset/direset ke 'bendahara' / 'password123'
-            const bendaharaIdx = cleanedList.findIndex((s: any) => s.role === 'bendahara');
-            if (bendaharaIdx !== -1) {
-              cleanedList[bendaharaIdx] = {
-                ...cleanedList[bendaharaIdx],
-                username: 'bendahara',
-                password: 'password123',
-              };
-            } else {
-              // Jika belum ada bendahara di memori, tambahkan akun default
-              cleanedList.unshift({
-                id: 'bnd-1',
-                name: 'Mohammad Husi',
-                nim: '1234567890',
-                username: 'bendahara',
-                password: 'password123',
-                role: 'bendahara',
-              });
-            }
-            setRegisteredStudents(cleanedList);
-            await AsyncStorage.setItem(STORAGE_KEY_AUTH, JSON.stringify(cleanedList));
-          } else {
-            setRegisteredStudents(INITIAL_REGISTERED_STUDENTS);
-            await AsyncStorage.setItem(STORAGE_KEY_AUTH, JSON.stringify(INITIAL_REGISTERED_STUDENTS));
-          }
-        } else {
-          setRegisteredStudents(INITIAL_REGISTERED_STUDENTS);
-          await AsyncStorage.setItem(STORAGE_KEY_AUTH, JSON.stringify(INITIAL_REGISTERED_STUDENTS));
+        const bootstrapRes = await authApi.bootstrap().catch(() => null);
+        if (bootstrapRes) {
+          setHasBendaharaRegistered(bootstrapRes.hasBendaharaRegistered);
         }
 
-        if (storedUser) {
-          const parsedUser = JSON.parse(storedUser);
-          setCurrentStudent(parsedUser);
+        const token = await getStoredAuthToken();
+        if (token) {
+          const meRes = await authApi.me();
+          setCurrentStudentState(meRes.user);
+          const studentsRes = await studentsApi.getAll();
+          setRegisteredStudents(studentsRes.students);
+          setHasBendaharaRegistered(
+            studentsRes.students.some((s) => s.role === "bendahara"),
+          );
         }
-      } catch (e) {
-        console.error('Gagal memuat akun mahasiswa:', e);
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          await setStoredAuthToken(null);
+        }
+        setCurrentStudentState(null);
+        setRegisteredStudents([]);
       } finally {
         setIsLoaded(true);
       }
     };
-    loadData();
+
+    bootstrapSession();
   }, []);
 
-  // 2. Simpan setiap penambahan akun ke penyimpanan lokal
   useEffect(() => {
-    if (!isLoaded) return;
-    const saveData = async () => {
-      try {
-        await AsyncStorage.setItem(STORAGE_KEY_AUTH, JSON.stringify(registeredStudents));
-      } catch (e) {
-        console.error('Gagal menyimpan akun mahasiswa:', e);
-      }
-    };
-    saveData();
-  }, [registeredStudents, isLoaded]);
+    if (lockoutRemainingSeconds <= 0) return;
+    const interval = setInterval(() => {
+      setLockoutRemainingSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [lockoutRemainingSeconds]);
 
-  // Simpan session user aktif
-  const updateCurrentStudent = async (student: RegisteredStudent | null) => {
-    setCurrentStudent(student);
-    try {
-      if (student) {
-        await AsyncStorage.setItem(STORAGE_KEY_CURRENT_USER, JSON.stringify(student));
-      } else {
-        await AsyncStorage.removeItem(STORAGE_KEY_CURRENT_USER);
-      }
-    } catch (e) {
-      console.error('Gagal menyimpan session user:', e);
-    }
+  const setCurrentStudent = (student: RegisteredStudent | null) => {
+    setCurrentStudentState(student);
   };
 
-  const logout = async () => {
-    await updateCurrentStudent(null);
-  };
+  const logout = useCallback(async () => {
+    await setStoredAuthToken(null);
+    setCurrentStudentState(null);
+    setRegisteredStudents([]);
+  }, []);
 
-  // Reset akun bendahara ke default agar bisa langsung login
-  const resetBendaharaAccount = async () => {
-    const defaultBendahara: RegisteredStudent = {
-      id: 'bnd-1',
-      name: 'Mohammad Husi',
-      nim: '1234567890',
-      username: 'bendahara',
-      password: 'password123',
-      role: 'bendahara',
-    };
+  // Jaga sesi login tetap aktif di web. Logout hanya dilakukan oleh aksi pengguna.
+  useEffect(() => {
+    if (!currentStudent || Platform.OS === "web") return;
 
-    setRegisteredStudents((prev) => {
-      const filtered = prev.filter((s) => s.role !== 'bendahara' && s.username.toLowerCase() !== 'bendahara');
-      const updated = [defaultBendahara, ...filtered];
-      AsyncStorage.setItem(STORAGE_KEY_AUTH, JSON.stringify(updated)).catch(console.error);
-      return updated;
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "background") {
+        logout();
+      }
     });
-  };
 
-  // Fungsi Pendaftaran Akun (Maksimal 1 Bendahara & NIM Unik)
+    return () => {
+      subscription.remove();
+    };
+  }, [currentStudent, logout]);
+
   const registerStudent = async (
-    studentData: Omit<RegisteredStudent, 'id'>
-  ): Promise<{ success: boolean; message?: string }> => {
+    studentData: Omit<RegisteredStudent, "id">,
+    options: { autoLogin?: boolean; deferSessionState?: boolean } = {
+      autoLogin: true,
+    },
+  ): Promise<{
+    success: boolean;
+    message?: string;
+    student?: RegisteredStudent;
+  }> => {
+    const shouldAutoLogin = options?.autoLogin ?? true;
+    const deferSessionState = options?.deferSessionState ?? false;
+    const cleanName = studentData.name.trim();
     const cleanNim = studentData.nim.trim();
     const cleanUsername = studentData.username.trim().toLowerCase();
+    const cleanPassword = (studentData.password || "").trim();
 
-    // Validasi aturan: Bendahara hanya boleh 1 orang
-    if (studentData.role === 'bendahara') {
-      const existingBendahara = registeredStudents.find((s) => s.role === 'bendahara');
-      if (existingBendahara) {
-        return {
-          success: false,
-          message: `Pendaftaran ditolak: Jabatan Bendahara sudah terisi oleh ${existingBendahara.name}. Dalam satu kelas hanya boleh ada 1 Bendahara.`,
-        };
+    try {
+      if (!shouldAutoLogin) {
+        // Mode Admin Bendahara menambahkan akun mahasiswa tanpa menimpa token bendahara
+        const res = await studentsApi.create({
+          name: cleanName,
+          nim: cleanNim,
+          username: cleanUsername,
+          password: cleanPassword,
+        });
+        setRegisteredStudents((prev) => [...prev, res.student]);
+        return { success: true, student: res.student };
       }
-    }
 
-    // Cek apakah akun dengan NIM dan Username ini sudah pernah didaftarkan oleh user ini sebelumnya
-    const exactMatchIdx = registeredStudents.findIndex(
-      (s) => s.nim.trim() === cleanNim && s.username.toLowerCase() === cleanUsername
-    );
-
-    if (exactMatchIdx !== -1) {
-      // Akun dengan NIM & Username ini sudah ada (kemungkinan user mengulang tekan atau melengkapi data).
-      // Perbarui data password/nama dan langsung izinkan masuk tanpa error!
-      const updatedAccount: RegisteredStudent = {
-        ...registeredStudents[exactMatchIdx],
-        ...studentData,
+      const res = await authApi.register({
+        name: cleanName,
         nim: cleanNim,
         username: cleanUsername,
-      };
-
-      setRegisteredStudents((prev) => {
-        const next = [...prev];
-        next[exactMatchIdx] = updatedAccount;
-        return next;
+        password: cleanPassword,
+        role: studentData.role,
       });
-      await updateCurrentStudent(updatedAccount);
-      return { success: true };
+
+      await setStoredAuthToken(res.token);
+      if (res.user.role === "bendahara") {
+        setHasBendaharaRegistered(true);
+      }
+
+      const studentsRes = await studentsApi.getAll().catch(() => null);
+      if (studentsRes) {
+        setRegisteredStudents(studentsRes.students);
+      } else {
+        setRegisteredStudents([res.user]);
+      }
+
+      if (!deferSessionState) {
+        setCurrentStudentState(res.user);
+      }
+
+      return { success: true, student: res.user };
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Gagal mendaftarkan akun ke database.";
+      return { success: false, message };
     }
-
-    // Cek apakah NIM sudah terdaftar pada akun lain
-    const isNimExist = registeredStudents.some((s) => s.nim.trim() === cleanNim);
-    if (isNimExist) {
-      return {
-        success: false,
-        message: `Nomor NIM ${cleanNim} sudah terdaftar di sistem. Silakan langsung login dengan NIM ini.`,
-      };
-    }
-
-    // Cek apakah Username sudah terdaftar pada akun lain
-    const isUsernameExist = registeredStudents.some((s) => s.username.toLowerCase() === cleanUsername);
-    if (isUsernameExist) {
-      return {
-        success: false,
-        message: `Username @${cleanUsername} sudah digunakan. Silakan gunakan username lain atau login ke akun Anda.`,
-      };
-    }
-
-    const newStudent: RegisteredStudent = {
-      ...studentData,
-      id: Date.now().toString(),
-      nim: cleanNim,
-      username: cleanUsername,
-    };
-
-    setRegisteredStudents((prev) => [...prev, newStudent]);
-    await updateCurrentStudent(newStudent);
-    return { success: true };
   };
 
-  // Fungsi Login & Verifikasi Pendaftaran
   const loginStudent = async (
     identifier: string,
-    pass: string
-  ): Promise<{ success: boolean; message?: string; student?: RegisteredStudent }> => {
-    const cleanInput = identifier.trim().toLowerCase();
-    const cleanPass = pass.trim();
+    pass: string,
+  ): Promise<{
+    success: boolean;
+    message?: string;
+    student?: RegisteredStudent;
+    remainingSeconds?: number;
+    attemptsLeft?: number;
+  }> => {
+    try {
+      const res = await authApi.login(identifier.trim(), pass.trim());
+      await setStoredAuthToken(res.token);
+      setLockoutRemainingSeconds(0);
+      setCurrentStudentState(res.user);
 
-    // Cari berdasarkan Username atau NIM
-    let foundStudent = registeredStudents.find(
-      (s) => s.username.toLowerCase() === cleanInput || s.nim === cleanInput
-    );
+      const studentsRes = await studentsApi.getAll().catch(() => null);
+      if (studentsRes) {
+        setRegisteredStudents(studentsRes.students);
+        setHasBendaharaRegistered(
+          studentsRes.students.some((s) => s.role === "bendahara"),
+        );
+      }
 
-    // Fail-safe jika user mengetik username 'bendahara' atau NIM bendahara
-    if (!foundStudent && (cleanInput === 'bendahara' || cleanInput === '23081010001')) {
-      foundStudent = registeredStudents.find((s) => s.role === 'bendahara');
-      if (foundStudent) {
-        foundStudent = {
-          ...foundStudent,
-          username: 'bendahara',
-          password: 'password123',
+      return { success: true, student: res.user };
+    } catch (error) {
+      if (error instanceof ApiError) {
+        if (error.remainingSeconds) {
+          setLockoutRemainingSeconds(error.remainingSeconds);
+        }
+        return {
+          success: false,
+          message: error.message,
+          remainingSeconds: error.remainingSeconds,
+          attemptsLeft: error.attemptsLeft,
         };
       }
-    }
-
-    // Jika belum terdaftar di sistem
-    if (!foundStudent) {
       return {
         success: false,
-        message: 'Akun atau NIM ini belum terdaftar. Silakan periksa kembali username/NIM Anda.',
+        message: "Terjadi kesalahan saat masuk ke akun.",
       };
     }
-
-    // Jika bendahara login dengan password123, izinkan masuk
-    if (foundStudent.role === 'bendahara' && (cleanPass === 'password123' || cleanPass === foundStudent.password)) {
-      await updateCurrentStudent(foundStudent);
-      return {
-        success: true,
-        student: foundStudent,
-      };
-    }
-
-    // Jika password salah
-    const expectedPass = foundStudent.password || 'password123';
-    if (expectedPass && cleanPass !== expectedPass) {
-      return {
-        success: false,
-        message: 'Password yang Anda masukkan salah. Mohon periksa kembali.',
-      };
-    }
-
-    await updateCurrentStudent(foundStudent);
-    return {
-      success: true,
-      student: foundStudent,
-    };
   };
 
-  const updateStudent = async (id: string, data: Partial<RegisteredStudent>): Promise<{ success: boolean; message?: string }> => {
+  const updateStudent = async (
+    id: string,
+    data: Partial<RegisteredStudent>,
+  ): Promise<{ success: boolean; message?: string }> => {
     try {
-      // Periksa jika NIM atau username baru sudah terpakai oleh akun lain
-      if (data.nim) {
-        const cleanNim = data.nim.trim();
-        const exist = registeredStudents.some((s) => s.id !== id && s.nim.trim() === cleanNim);
-        if (exist) {
-          return { success: false, message: 'NIM tersebut sudah terdaftar pada akun lain.' };
-        }
-      }
-
-      if (data.username) {
-        const cleanUsername = data.username.toLowerCase().trim();
-        const exist = registeredStudents.some((s) => s.id !== id && s.username.toLowerCase().trim() === cleanUsername);
-        if (exist) {
-          return { success: false, message: 'Username tersebut sudah digunakan oleh akun lain.' };
-        }
-      }
-
-      const updated = registeredStudents.map((s) => {
-        if (s.id === id) {
-          return {
-            ...s,
-            ...data,
-            name: data.name !== undefined ? data.name.trim() : s.name,
-            nim: data.nim !== undefined ? data.nim.trim() : s.nim,
-            username: data.username !== undefined ? data.username.toLowerCase().trim() : s.username,
-          };
-        }
-        return s;
+      const res = await studentsApi.update(id, {
+        name: data.name?.trim(),
+        nim: data.nim?.trim(),
+        username: data.username?.trim().toLowerCase(),
+        password: data.password?.trim() || undefined,
       });
 
-      setRegisteredStudents(updated);
-      await AsyncStorage.setItem(STORAGE_KEY_AUTH, JSON.stringify(updated));
+      setRegisteredStudents((prev) =>
+        prev.map((s) => (s.id === id ? res.student : s)),
+      );
 
-      // Jika user yang diubah sedang login, update juga currentStudent
-      if (currentStudent && currentStudent.id === id) {
-        const updatedCurrent = updated.find((s) => s.id === id) || null;
-        if (updatedCurrent) {
-          await updateCurrentStudent(updatedCurrent);
-        }
+      if (currentStudent?.id === id) {
+        setCurrentStudentState(res.student);
       }
 
       return { success: true };
-    } catch (e) {
-      return { success: false, message: 'Gagal memperbarui data mahasiswa.' };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Gagal memperbarui data akun.";
+      return { success: false, message };
     }
   };
 
-  const deleteStudent = async (id: string): Promise<{ success: boolean; message?: string }> => {
+  const deleteStudent = async (
+    id: string,
+  ): Promise<{ success: boolean; message?: string }> => {
     try {
-      const filtered = registeredStudents.filter((s) => s.id !== id);
-      setRegisteredStudents(filtered);
-      await AsyncStorage.setItem(STORAGE_KEY_AUTH, JSON.stringify(filtered));
-
-      // Jika user yang dihapus sedang login, logout
-      if (currentStudent && currentStudent.id === id) {
+      await studentsApi.remove(id);
+      setRegisteredStudents((prev) => prev.filter((s) => s.id !== id));
+      if (currentStudent?.id === id) {
         await logout();
       }
-
       return { success: true };
-    } catch (e) {
-      return { success: false, message: 'Gagal menghapus akun mahasiswa.' };
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Gagal menghapus akun mahasiswa.";
+      return { success: false, message };
     }
   };
 
   const clearAllRegisteredStudents = async () => {
-    try {
-      const defaultOnly = INITIAL_REGISTERED_STUDENTS;
-      setRegisteredStudents(defaultOnly);
-      await AsyncStorage.setItem(STORAGE_KEY_AUTH, JSON.stringify(defaultOnly));
-      if (currentStudent && currentStudent.role !== 'bendahara') {
-        await logout();
-      }
-    } catch (e) {
-      console.error('Gagal mereset daftar mahasiswa:', e);
-    }
+    await refreshStudents();
+  };
+
+  const resetBendaharaAccount = async () => {
+    await refreshStudents();
   };
 
   return (
@@ -386,13 +345,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         registeredStudents,
         currentStudent,
         hasBendaharaRegistered,
+        isLoaded,
+        lockoutRemainingSeconds,
         registerStudent,
         loginStudent,
         updateStudent,
         deleteStudent,
+        refreshStudents,
         clearAllRegisteredStudents,
         resetBendaharaAccount,
-        setCurrentStudent: updateCurrentStudent,
+        setCurrentStudent,
         logout,
       }}
     >

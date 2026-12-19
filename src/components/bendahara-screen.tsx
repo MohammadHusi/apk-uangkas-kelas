@@ -1,11 +1,10 @@
 import { DashboardTheme } from '@/constants/dashboard-theme';
 import { useAuth, RegisteredStudent } from '@/context/auth-context';
-import { usePeriod, PeriodItem } from '@/context/period-context';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { usePeriod, PeriodItem, ExpenseItem } from '@/context/period-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Modal,
@@ -85,16 +84,16 @@ function parseIndonesianDate(str?: string): Date | null {
 
 function calculateNextDueDate(periodList: PeriodItem[]): string {
   if (periodList.length === 0) {
-    return '01 Juli 2027';
+    return formatIndonesianDate(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
   }
-  // Ambil periode terakhir berdasarkan urutan
-  const lastPeriod = periodList[periodList.length - 1];
-  const parsed = parseIndonesianDate(lastPeriod.dueDate);
+  // Ambil periode terbaru (index 0 karena terurut createdAt DESC)
+  const latestPeriod = periodList[0];
+  const parsed = parseIndonesianDate(latestPeriod.dueDate);
   if (parsed && !isNaN(parsed.getTime())) {
     parsed.setDate(parsed.getDate() + 7);
     return formatIndonesianDate(parsed);
   }
-  return '08 Juli 2027';
+  return formatIndonesianDate(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000));
 }
 
 const INITIAL_STUDENTS: StudentToggleItem[] = [];
@@ -144,6 +143,8 @@ export default function PanelBendaharaScreen() {
     updateExpense,
     deleteExpense,
     deleteAllExpenses,
+    refreshPeriodData,
+    isRefreshing,
   } = usePeriod();
 
   // Cari periode aktif saat ini dari context jika ada
@@ -190,11 +191,16 @@ export default function PanelBendaharaScreen() {
   const [editStudentError, setEditStudentError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
-  const onRefresh = () => {
+  useFocusEffect(
+    useCallback(() => {
+      refreshPeriodData();
+    }, [refreshPeriodData])
+  );
+
+  const onRefresh = async () => {
     setRefreshing(true);
-    setTimeout(() => {
-      setRefreshing(false);
-    }, 500);
+    await refreshPeriodData();
+    setRefreshing(false);
   };
 
   // Form State
@@ -215,6 +221,8 @@ export default function PanelBendaharaScreen() {
   const [modalNominal, setModalNominal] = useState('');
   const [modalDeskripsi, setModalDeskripsi] = useState('');
   const [expenseError, setExpenseError] = useState<string | null>(null);
+  const [expenseToDelete, setExpenseToDelete] = useState<ExpenseItem | null>(null);
+  const [isDeleteAllExpensesModalOpen, setIsDeleteAllExpensesModalOpen] = useState(false);
 
   // New & Edit Period Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -253,7 +261,7 @@ export default function PanelBendaharaScreen() {
     );
   };
 
-  const handleAddExpense = () => {
+  const handleAddExpense = async () => {
     if (!nominal.trim() || !deskripsi.trim()) {
       Alert.alert('Perhatian', 'Mohon lengkapi nominal dan peruntukan pengeluaran.');
       return;
@@ -278,13 +286,18 @@ export default function PanelBendaharaScreen() {
       title: deskripsi.trim(),
       date: 'Hari ini',
       category: catLabels[selectedCategory],
-      author: 'Sarah A. • Baru Ditambahkan',
+      author: currentStudent?.name || 'Bendahara',
       amount: `-Rp ${nominal.trim()}`,
       icon: catIcons[selectedCategory],
       isRecent: true,
     };
 
-    addExpense(newExpense);
+    const res = await addExpense(newExpense);
+    if (!res.success) {
+      Alert.alert('Gagal', res.message || 'Gagal mencatat pengeluaran ke PostgreSQL.');
+      return;
+    }
+
     setIsSavedRecently(true);
     setTimeout(() => {
       setIsSavedRecently(false);
@@ -293,7 +306,7 @@ export default function PanelBendaharaScreen() {
     Alert.alert('Pengeluaran Dicatat', `Pengeluaran sebesar Rp ${nominal} berhasil dibukukan!`);
   };
 
-  const handleModalAddExpense = () => {
+  const handleModalAddExpense = async () => {
     if (!modalNominal.trim() || !modalDeskripsi.trim()) {
       setExpenseError('Mohon isi nominal dan deskripsi pengeluaran.');
       return;
@@ -303,10 +316,15 @@ export default function PanelBendaharaScreen() {
 
     if (editingExpenseId) {
       // Mode Edit Pengeluaran
-      updateExpense(editingExpenseId, {
+      const res = await updateExpense(editingExpenseId, {
         title: modalDeskripsi.trim(),
         amount: `-Rp ${modalNominal.trim()}`,
       });
+      if (!res.success) {
+        setExpenseError(res.message || 'Gagal memperbarui pengeluaran.');
+        return;
+      }
+
       const updatedNominal = modalNominal.trim();
       setModalNominal('');
       setModalDeskripsi('');
@@ -325,13 +343,18 @@ export default function PanelBendaharaScreen() {
       title: modalDeskripsi.trim(),
       date: 'Hari ini',
       category: 'Operasional Kas',
-      author: 'Sarah A. • Baru Ditambahkan',
+      author: currentStudent?.name || 'Bendahara',
       amount: `-Rp ${modalNominal.trim()}`,
       icon: 'payments',
       isRecent: true,
     };
 
-    addExpense(newExpense);
+    const res = await addExpense(newExpense);
+    if (!res.success) {
+      setExpenseError(res.message || 'Gagal menyimpan pengeluaran ke PostgreSQL.');
+      return;
+    }
+
     const addedNominal = modalNominal.trim();
     setModalNominal('');
     setModalDeskripsi('');
@@ -344,7 +367,7 @@ export default function PanelBendaharaScreen() {
     );
   };
 
-  const handleCreatePeriod = () => {
+  const handleCreatePeriod = async () => {
     if (!periodName.trim()) {
       setPeriodError('Mohon isi nama periode/pekan kas.');
       return;
@@ -360,7 +383,11 @@ export default function PanelBendaharaScreen() {
 
     if (editingPeriodId) {
       // Mode Edit Periode
-      updatePeriod(editingPeriodId, newName, newCost, periodDueDate);
+      const res = await updatePeriod(editingPeriodId, newName, newCost, periodDueDate);
+      if (!res.success) {
+        setPeriodError(res.message || 'Gagal memperbarui periode.');
+        return;
+      }
       const isTargetActive = periods.find((p) => p.id === editingPeriodId)?.isActive;
       if (isTargetActive) {
         setActivePeriodTitle(newName.includes('(Aktif)') ? newName : `${newName} (Aktif)`);
@@ -381,8 +408,12 @@ export default function PanelBendaharaScreen() {
       finalTitle = `${finalTitle} (Aktif)`;
     }
 
-    // Simpan ke PeriodContext agar otomatis bertambah di layar Rekap Kas dan Dashboard
-    addNewPeriod(finalTitle, newCost, periodDueDate);
+    // Simpan ke PeriodContext (PostgreSQL) agar otomatis sinkron di Rekap Kas dan Dashboard
+    const res = await addNewPeriod(finalTitle, newCost, periodDueDate);
+    if (!res.success) {
+      setPeriodError(res.message || 'Gagal membuka periode kas baru.');
+      return;
+    }
 
     // Terapkan periode baru ke state layar
     setActivePeriodTitle(finalTitle);
@@ -425,9 +456,13 @@ export default function PanelBendaharaScreen() {
         {
           text: 'Hapus Periode',
           style: 'destructive',
-          onPress: () => {
+          onPress: async () => {
             const currentId = activePeriodObj.id;
-            deletePeriod(currentId);
+            const res = await deletePeriod(currentId);
+            if (!res.success) {
+              Alert.alert('Gagal', res.message || 'Gagal menghapus periode.');
+              return;
+            }
 
             // Cari periode berikutnya yang akan aktif setelah currentId dihapus
             const remaining = periods.filter((p) => p.id !== currentId);
@@ -552,7 +587,7 @@ export default function PanelBendaharaScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={refreshing}
+            refreshing={refreshing || isRefreshing}
             onRefresh={onRefresh}
             colors={['#006c49']}
             tintColor="#006c49"
@@ -1180,8 +1215,10 @@ export default function PanelBendaharaScreen() {
                         return numA - numB;
                       })
                       .map((p) => {
-                      const currentSelectedId = selectedPaymentPeriodId || activePeriodObj?.id || periods[0]?.id;
-                      const isSelected = currentSelectedId === p.id;
+                      const validSelectedId = periods.some((item) => item.id === selectedPaymentPeriodId)
+                        ? selectedPaymentPeriodId
+                        : (activePeriodObj?.id || periods[0]?.id || '');
+                      const isSelected = validSelectedId === p.id;
 
                       return (
                         <TouchableOpacity
@@ -1537,11 +1574,10 @@ export default function PanelBendaharaScreen() {
                               <Text style={{ fontSize: 11, fontWeight: '700', color: "#ef4444" }}>Batalkan</Text>
                             </TouchableOpacity>
                           ) : (() => {
-                            // Pembayaran susulan terjadi jika membayar periode lampau (bukan periode aktif terkini / sudah ada periode baru yang ditambah)
+                            // Pembayaran susulan terjadi jika membayar periode lampau (bukan periode aktif terkini)
                             const isCurrentActive = Boolean(
                               currentTargetPeriod?.isActive ||
-                              currentTargetPeriod?.id === activePeriodObj?.id ||
-                              (periods.length > 0 && currentTargetPeriod?.id === periods[periods.length - 1]?.id)
+                              currentTargetPeriod?.id === activePeriodObj?.id
                             );
 
                             const isLatePayment = !isCurrentActive;
@@ -1708,20 +1744,7 @@ export default function PanelBendaharaScreen() {
                     Tercatat ({expenseLogs.length}):
                   </Text>
                   <TouchableOpacity
-                    onPress={() => {
-                      Alert.alert(
-                        'Hapus Semua Pengeluaran?',
-                        'Apakah Anda yakin ingin menghapus seluruh riwayat pengeluaran kas?',
-                        [
-                          { text: 'Batal', style: 'cancel' },
-                          {
-                            text: 'Hapus Semua',
-                            style: 'destructive',
-                            onPress: () => deleteAllExpenses(),
-                          },
-                        ]
-                      );
-                    }}
+                    onPress={() => setIsDeleteAllExpensesModalOpen(true)}
                     style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}
                   >
                     <MaterialIcons name="delete-sweep" size={16} color={colors.error} />
@@ -1780,22 +1803,7 @@ export default function PanelBendaharaScreen() {
                       </TouchableOpacity>
 
                       <TouchableOpacity
-                        onPress={() => {
-                          Alert.alert(
-                            'Hapus Pengeluaran',
-                            `Hapus "${item.title}" (${item.amount})?`,
-                            [
-                              { text: 'Batal', style: 'cancel' },
-                              {
-                                text: 'Hapus',
-                                style: 'destructive',
-                                onPress: () => {
-                                  deleteExpense(item.id);
-                                },
-                              },
-                            ]
-                          );
-                        }}
+                        onPress={() => setExpenseToDelete(item)}
                         style={{ padding: 4 }}
                       >
                         <MaterialIcons name="delete-outline" size={18} color={colors.error} />
@@ -1976,7 +1984,7 @@ export default function PanelBendaharaScreen() {
                   const paidMhs = eligibleStudents.filter(
                     (mhs) => getStudentPaymentStatus(mhs.nim, p.id).isPaid
                   ).length;
-                  const actualPaid = paidMhs > 0 ? paidMhs : (p.lunasCount || 0);
+                  const actualPaid = paidMhs;
                   const subtotal = actualPaid * cost;
 
                   return (
@@ -2671,13 +2679,16 @@ export default function PanelBendaharaScreen() {
                     return;
                   }
 
-                  const res = await registerStudent({
-                    name: addStudentName.trim(),
-                    nim: addStudentNim.trim(),
-                    username: addStudentUsername.trim(),
-                    password: addStudentPassword.trim(),
-                    role: 'mahasiswa',
-                  });
+                  const res = await registerStudent(
+                    {
+                      name: addStudentName.trim(),
+                      nim: addStudentNim.trim(),
+                      username: addStudentUsername.trim(),
+                      password: addStudentPassword.trim(),
+                      role: 'mahasiswa',
+                    },
+                    { autoLogin: false }
+                  );
 
                   if (res.success) {
                     setIsAddStudentModalOpen(false);
@@ -2761,11 +2772,15 @@ export default function PanelBendaharaScreen() {
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.logoutBtnConfirm}
-                onPress={() => {
+                onPress={async () => {
                   if (!periodToDelete) return;
                   const item = periodToDelete;
                   setPeriodToDelete(null);
-                  deletePeriod(item.id);
+                  const res = await deletePeriod(item.id);
+                  if (!res.success) {
+                    Alert.alert('Gagal', res.message || 'Gagal menghapus periode.');
+                    return;
+                  }
                   if (item.isActive) {
                     const remaining = periods.filter((p) => p.id !== item.id);
                     if (remaining[0]) {
@@ -2804,11 +2819,91 @@ export default function PanelBendaharaScreen() {
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.logoutBtnConfirm}
-                onPress={() => {
+                onPress={async () => {
                   setIsDeleteAllModalOpen(false);
-                  deleteAllPeriods();
+                  const res = await deleteAllPeriods();
+                  if (!res.success) {
+                    Alert.alert('Gagal', res.message || 'Gagal menghapus semua periode.');
+                    return;
+                  }
                   setActivePeriodTitle('Belum Ada Periode');
                   setActivePeriodCost('0');
+                }}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.logoutBtnConfirmText}>Hapus Semua</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* POPUP MODAL: Konfirmasi Hapus Satu Pengeluaran */}
+      <Modal visible={expenseToDelete !== null} transparent animationType="fade">
+        <View style={styles.logoutModalOverlay}>
+          <View style={styles.logoutModalBox}>
+            <View style={styles.logoutIconCircle}>
+              <MaterialIcons name="delete-forever" size={30} color={colors.error} />
+            </View>
+            <Text style={styles.logoutModalTitle}>Hapus Pengeluaran</Text>
+            <Text style={styles.logoutModalSubtitle}>
+              Apakah Anda yakin ingin menghapus "{expenseToDelete?.title}" ({expenseToDelete?.amount})?
+            </Text>
+            <View style={styles.logoutModalActions}>
+              <TouchableOpacity
+                style={styles.logoutBtnCancel}
+                onPress={() => setExpenseToDelete(null)}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.logoutBtnCancelText}>Batal</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.logoutBtnConfirm}
+                onPress={async () => {
+                  if (!expenseToDelete) return;
+                  const target = expenseToDelete;
+                  setExpenseToDelete(null);
+                  const res = await deleteExpense(target.id);
+                  if (!res.success) {
+                    Alert.alert('Gagal', res.message || 'Gagal menghapus pengeluaran kas.');
+                  }
+                }}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.logoutBtnConfirmText}>Hapus</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* POPUP MODAL: Konfirmasi Hapus Semua Pengeluaran */}
+      <Modal visible={isDeleteAllExpensesModalOpen} transparent animationType="fade">
+        <View style={styles.logoutModalOverlay}>
+          <View style={styles.logoutModalBox}>
+            <View style={styles.logoutIconCircle}>
+              <MaterialIcons name="warning" size={30} color={colors.error} />
+            </View>
+            <Text style={styles.logoutModalTitle}>Hapus Semua Pengeluaran?</Text>
+            <Text style={styles.logoutModalSubtitle}>
+              Apakah Anda yakin ingin menghapus seluruh riwayat pengeluaran kas? Tindakan ini tidak dapat dibatalkan.
+            </Text>
+            <View style={styles.logoutModalActions}>
+              <TouchableOpacity
+                style={styles.logoutBtnCancel}
+                onPress={() => setIsDeleteAllExpensesModalOpen(false)}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.logoutBtnCancelText}>Batal</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.logoutBtnConfirm}
+                onPress={async () => {
+                  setIsDeleteAllExpensesModalOpen(false);
+                  const res = await deleteAllExpenses();
+                  if (!res.success) {
+                    Alert.alert('Gagal', res.message || 'Gagal menghapus semua pengeluaran.');
+                  }
                 }}
                 activeOpacity={0.85}
               >
@@ -2866,7 +2961,7 @@ export default function PanelBendaharaScreen() {
                     ? { backgroundColor: colors.error }
                     : { backgroundColor: '#006c49' },
                 ]}
-                onPress={() => {
+                onPress={async () => {
                   if (!paymentConfirmAction) return;
                   const { type, student, periodId } = paymentConfirmAction;
                   const waktuBayar = new Date().toLocaleDateString('id-ID', {
@@ -2874,17 +2969,17 @@ export default function PanelBendaharaScreen() {
                     month: 'short',
                     year: 'numeric',
                   });
-                  if (type === 'bayar_susulan') {
-                    setStudentPaymentStatus(student.nim, true, `Bayar Susulan (${waktuBayar})`, periodId);
-                    setStudentPaymentStatus(student.name, true, `Bayar Susulan (${waktuBayar})`, periodId);
-                  } else if (type === 'lunas_langsung') {
-                    setStudentPaymentStatus(student.nim, true, `Lunas (${waktuBayar})`, periodId);
-                    setStudentPaymentStatus(student.name, true, `Lunas (${waktuBayar})`, periodId);
-                  } else {
-                    setStudentPaymentStatus(student.nim, false, undefined, periodId);
-                    setStudentPaymentStatus(student.name, false, undefined, periodId);
-                  }
+                  const res =
+                    type === 'bayar_susulan'
+                      ? await setStudentPaymentStatus(student.id, true, `Bayar Susulan (${waktuBayar})`, periodId)
+                      : type === 'lunas_langsung'
+                      ? await setStudentPaymentStatus(student.id, true, `Lunas (${waktuBayar})`, periodId)
+                      : await setStudentPaymentStatus(student.id, false, undefined, periodId);
+
                   setPaymentConfirmAction(null);
+                  if (!res.success) {
+                    Alert.alert('Gagal', res.message || 'Gagal memperbarui status pembayaran.');
+                  }
                 }}
                 activeOpacity={0.85}
               >

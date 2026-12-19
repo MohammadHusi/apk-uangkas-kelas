@@ -17,12 +17,12 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { LoginTheme } from '@/constants/login-theme';
-import { useAuth } from '@/context/auth-context';
+import { useAuth, RegisteredStudent } from '@/context/auth-context';
 
 const { colors } = LoginTheme;
 
 export default function RegisterScreen() {
-  const { registerStudent, hasBendaharaRegistered, clearAllRegisteredStudents } = useAuth();
+  const { registerStudent, hasBendaharaRegistered, setCurrentStudent } = useAuth();
   const [isMounted, setIsMounted] = useState(false);
   const [role, setRole] = useState<'mahasiswa' | 'bendahara'>('mahasiswa');
   const [name, setName] = useState('');
@@ -46,6 +46,7 @@ export default function RegisterScreen() {
     nim: string;
     username: string;
     roleLabel: string;
+    student?: RegisteredStudent;
   } | null>(null);
 
   useEffect(() => {
@@ -115,14 +116,17 @@ export default function RegisterScreen() {
     const isBendahara = role === 'bendahara';
     const roleLabel = isBendahara ? 'Pengurus / Bendahara' : 'Siswa / Mahasiswa';
 
-    // Daftarkan akun ke AuthContext
-    registerStudent({
-      name: cleanName,
-      nim: cleanNim,
-      username: cleanUsername,
-      password: password.trim(),
-      role: role,
-    }).then((result) => {
+    // Daftarkan akun ke AuthContext (tahan aktivasi state sesi agar modal sukses tampil dulu)
+    registerStudent(
+      {
+        name: cleanName,
+        nim: cleanNim,
+        username: cleanUsername,
+        password: password.trim(),
+        role: role,
+      },
+      { autoLogin: true, deferSessionState: true }
+    ).then((result) => {
       setIsSubmitting(false);
 
       if (!result.success) {
@@ -136,6 +140,7 @@ export default function RegisterScreen() {
         nim: cleanNim,
         username: cleanUsername,
         roleLabel: roleLabel,
+        student: result.student,
       });
     });
   };
@@ -544,15 +549,8 @@ export default function RegisterScreen() {
               onPress={() => {
                 const target = successData;
                 setSuccessData(null);
-                if (target) {
-                  router.replace({
-                    pathname: '/dashboard',
-                    params: {
-                      name: target.name,
-                      nim: target.nim,
-                      username: target.username,
-                    },
-                  });
+                if (target?.student) {
+                  setCurrentStudent(target.student);
                 } else {
                   router.replace('/dashboard');
                 }

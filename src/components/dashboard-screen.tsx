@@ -31,11 +31,9 @@ interface HistoryItem {
   status: 'Lunas' | 'Menunggak';
 }
 
-
-
 export default function DashboardScreen() {
   const insets = useSafeAreaInsets();
-  const { currentStudent, registeredStudents, updateStudent } = useAuth();
+  const { currentStudent, registeredStudents, updateStudent, logout } = useAuth();
   const { periods, activePeriod, getStudentPaymentStatus, setStudentPaymentStatus, expenses } = usePeriod();
   const isBendahara = currentStudent?.role === 'bendahara';
   const params = useLocalSearchParams<{ name?: string; nim?: string; username?: string }>();
@@ -210,7 +208,7 @@ export default function DashboardScreen() {
 
   const handleConfirmLogout = () => {
     setIsLogoutModalOpen(false);
-    router.replace('/login');
+    logout();
   };
 
   const handleSaveAccountSettings = async () => {

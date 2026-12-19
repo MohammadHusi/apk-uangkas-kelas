@@ -1,36 +1,32 @@
-import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
+import { useAuth } from '@/context/auth-context';
+import {
+  ApiExpense,
+  ApiPayment,
+  ApiPeriod,
+  expensesApi,
+  paymentsApi,
+  periodsApi,
+} from '@/services/api';
 
-export interface PeriodItem {
-  id: string;
-  name: string;
-  label: string;
-  cost: string;
-  dueDate: string;
-  createdAt?: number;
-  isActive: boolean;
-  targetPercent: number;
-  lunasCount: number;
-  totalMhs: number;
-  collected: string;
-  target: string;
-}
+export type PeriodItem = ApiPeriod;
+export type ExpenseItem = ApiExpense;
 
 export interface StudentPaymentInfo {
+  id?: string;
+  studentId?: string;
+  status?: 'belum_lunas' | 'pending' | 'lunas' | 'susulan';
   isPaid: boolean;
   isPending?: boolean;
+  isSusulan?: boolean;
   paidAt?: string;
-}
-
-export interface ExpenseItem {
-  id: string;
-  title: string;
-  date: string;
-  category: string;
-  author: string;
-  amount: string;
-  icon?: string;
-  isRecent?: boolean;
 }
 
 interface PeriodContextType {
@@ -39,42 +35,35 @@ interface PeriodContextType {
   activePeriod: PeriodItem;
   paymentRecords: Record<string, StudentPaymentInfo>;
   expenses: ExpenseItem[];
+  isRefreshing: boolean;
+  refreshPeriodData: () => Promise<void>;
   getStudentPaymentStatus: (identifier?: string, periodId?: string) => StudentPaymentInfo;
+  requestSelfPayment: (periodId: string, note?: string) => Promise<{ success: boolean; message?: string }>;
   setStudentPaymentStatus: (
     identifier: string,
     isPaid: boolean,
     paidAt?: string,
     periodId?: string,
     isPending?: boolean
-  ) => void;
-  addNewPeriod: (name: string, cost: string, dueDate?: string) => void;
-  updatePeriod: (id: string, name: string, cost: string, dueDate?: string) => void;
-  deletePeriod: (id: string) => void;
-  deleteAllPeriods: () => void;
+  ) => Promise<{ success: boolean; message?: string }>;
+  addNewPeriod: (name: string, cost: string, dueDate?: string) => Promise<{ success: boolean; message?: string }>;
+  updatePeriod: (id: string, name: string, cost: string, dueDate?: string) => Promise<{ success: boolean; message?: string }>;
+  deletePeriod: (id: string) => Promise<{ success: boolean; message?: string }>;
+  deleteAllPeriods: () => Promise<{ success: boolean; message?: string }>;
   resetToDefaultPeriods: () => void;
   setActivePeriodId: (id: string) => void;
-  addExpense: (expense: ExpenseItem) => void;
-  updateExpense: (id: string, updated: Partial<ExpenseItem>) => void;
-  deleteExpense: (id: string) => void;
-  deleteAllExpenses: () => void;
+  addExpense: (expense: ExpenseItem) => Promise<{ success: boolean; message?: string }>;
+  updateExpense: (id: string, updated: Partial<ExpenseItem>) => Promise<{ success: boolean; message?: string }>;
+  deleteExpense: (id: string) => Promise<{ success: boolean; message?: string }>;
+  deleteAllExpenses: () => Promise<{ success: boolean; message?: string }>;
 }
-
-const STORAGE_KEYS = {
-  PERIODS: '@cash_kelas_periods',
-  ACTIVE_ID: '@cash_kelas_active_period_id',
-  PAYMENT_RECORDS: '@cash_kelas_payment_records',
-  EXPENSES: '@cash_kelas_expense_logs',
-};
-
-const DEFAULT_PERIODS: PeriodItem[] = [];
-
-const DEFAULT_PAYMENT_RECORDS: Record<string, StudentPaymentInfo> = {};
 
 const FALLBACK_EMPTY_PERIOD: PeriodItem = {
   id: 'empty',
   name: 'Belum Ada Periode',
   label: 'Belum Ada Periode',
   cost: '0',
+  amountPerStudent: 0,
   dueDate: '-',
   isActive: false,
   targetPercent: 0,
@@ -90,251 +79,332 @@ const PeriodContext = createContext<PeriodContextType>({
   activePeriod: FALLBACK_EMPTY_PERIOD,
   paymentRecords: {},
   expenses: [],
+  isRefreshing: false,
+  refreshPeriodData: async () => {},
   getStudentPaymentStatus: () => ({ isPaid: false }),
-  setStudentPaymentStatus: () => {},
-  addNewPeriod: () => {},
-  updatePeriod: () => {},
-  deletePeriod: () => {},
-  deleteAllPeriods: () => {},
+  requestSelfPayment: async () => ({ success: false }),
+  setStudentPaymentStatus: async () => ({ success: false }),
+  addNewPeriod: async () => ({ success: false }),
+  updatePeriod: async () => ({ success: false }),
+  deletePeriod: async () => ({ success: false }),
+  deleteAllPeriods: async () => ({ success: false }),
   resetToDefaultPeriods: () => {},
   setActivePeriodId: () => {},
-  addExpense: () => {},
-  updateExpense: () => {},
-  deleteExpense: () => {},
-  deleteAllExpenses: () => {},
+  addExpense: async () => ({ success: false }),
+  updateExpense: async () => ({ success: false }),
+  deleteExpense: async () => ({ success: false }),
+  deleteAllExpenses: async () => ({ success: false }),
 });
 
+function buildPaymentKey(periodId: string, studentId: string): string {
+  return `${periodId}__${studentId}`;
+}
+
+function mapApiPaymentToRecord(p: ApiPayment): StudentPaymentInfo {
+  return {
+    id: p.id,
+    studentId: p.studentId,
+    status: p.status,
+    isPaid: p.isPaid,
+    isPending: p.isPending,
+    isSusulan: p.isSusulan,
+    paidAt: p.paidAt,
+  };
+}
+
 export const PeriodProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [periods, setPeriods] = useState<PeriodItem[]>(DEFAULT_PERIODS);
-  const [activePeriodId, setActivePeriodId] = useState<string>('minggu3');
-  const [paymentRecords, setPaymentRecords] = useState<Record<string, StudentPaymentInfo>>(DEFAULT_PAYMENT_RECORDS);
+  const { currentStudent, registeredStudents, isLoaded, refreshStudents } = useAuth();
+  const [periods, setPeriods] = useState<PeriodItem[]>([]);
+  const [activePeriodId, setActivePeriodIdState] = useState<string>('');
+  const [paymentRecords, setPaymentRecords] = useState<Record<string, StudentPaymentInfo>>({});
   const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
-  const [isLoaded, setIsLoaded] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // 1. Muat data yang tersimpan di perangkat saat aplikasi pertama dibuka
-  useEffect(() => {
-    const loadStoredData = async () => {
-      try {
-        const storedPeriods = await AsyncStorage.getItem(STORAGE_KEYS.PERIODS);
-        const storedActiveId = await AsyncStorage.getItem(STORAGE_KEYS.ACTIVE_ID);
-        const storedPayments = await AsyncStorage.getItem(STORAGE_KEYS.PAYMENT_RECORDS);
-        const storedExpenses = await AsyncStorage.getItem(STORAGE_KEYS.EXPENSES);
+  // Peta cepat untuk mencocokkan identifier (id, nim, username, atau nama) -> canonical student.id
+  const studentIdByIdentifier = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of registeredStudents) {
+      map.set(s.id.toLowerCase(), s.id);
+      map.set(s.nim.trim().toLowerCase(), s.id);
+      map.set(s.username.trim().toLowerCase(), s.id);
+      map.set(s.name.trim().toLowerCase(), s.id);
+    }
+    if (currentStudent) {
+      map.set(currentStudent.id.toLowerCase(), currentStudent.id);
+      map.set(currentStudent.nim.trim().toLowerCase(), currentStudent.id);
+      map.set(currentStudent.username.trim().toLowerCase(), currentStudent.id);
+      map.set(currentStudent.name.trim().toLowerCase(), currentStudent.id);
+    }
+    return map;
+  }, [registeredStudents, currentStudent]);
 
-        if (storedPeriods !== null) {
-          const parsed = JSON.parse(storedPeriods);
-          if (Array.isArray(parsed)) {
-            // Bersihkan periode bawaan (minggu1, minggu2, minggu3)
-            const filteredWithoutDefaults = parsed.filter(
-              (p: any) =>
-                !['minggu1', 'minggu2', 'minggu3'].includes(p.id) &&
-                !p.name?.toLowerCase().includes('42') &&
-                !p.name?.toLowerCase().includes('minggu 4')
-            );
-            setPeriods(filteredWithoutDefaults);
-            if (filteredWithoutDefaults.length > 0) {
-              const active = filteredWithoutDefaults.find((p: any) => p.isActive) || filteredWithoutDefaults[0];
-              setActivePeriodId(active.id);
-            } else {
-              setActivePeriodId('');
-            }
-            await AsyncStorage.setItem(STORAGE_KEYS.PERIODS, JSON.stringify(filteredWithoutDefaults));
-          }
-        } else {
-          setPeriods([]);
-          setActivePeriodId('');
-          await AsyncStorage.setItem(STORAGE_KEYS.PERIODS, JSON.stringify([]));
-        }
-
-        if (storedPayments !== null) {
-          const parsedPayments = JSON.parse(storedPayments);
-          setPaymentRecords(parsedPayments);
-        }
-
-        if (storedExpenses !== null) {
-          const parsedExpenses = JSON.parse(storedExpenses);
-          if (Array.isArray(parsedExpenses)) {
-            setExpenses(parsedExpenses);
-          }
-        }
-      } catch (e) {
-        console.error('Gagal memuat data periode:', e);
-      } finally {
-        setIsLoaded(true);
-      }
-    };
-
-    loadStoredData();
-  }, []);
-
-  // 2. Simpan setiap perubahan data periode dan pengeluaran ke penyimpanan lokal
-  useEffect(() => {
-    if (!isLoaded) return;
-    const savePeriods = async () => {
-      try {
-        await AsyncStorage.setItem(STORAGE_KEYS.PERIODS, JSON.stringify(periods));
-        await AsyncStorage.setItem(STORAGE_KEYS.ACTIVE_ID, activePeriodId);
-        await AsyncStorage.setItem(STORAGE_KEYS.PAYMENT_RECORDS, JSON.stringify(paymentRecords));
-        await AsyncStorage.setItem(STORAGE_KEYS.EXPENSES, JSON.stringify(expenses));
-      } catch (e) {
-        console.error('Gagal menyimpan data periode:', e);
-      }
-    };
-
-    savePeriods();
-  }, [periods, activePeriodId, paymentRecords, expenses, isLoaded]);
-
-  const activePeriod = useMemo(() => {
-    return periods.find((p) => p.isActive) || periods.find((p) => p.id === activePeriodId) || periods[0] || FALLBACK_EMPTY_PERIOD;
-  }, [periods, activePeriodId]);
-
-  const getStudentPaymentStatus = (identifier?: string, periodId?: string): StudentPaymentInfo => {
-    if (!identifier) return { isPaid: false };
-    const pId = periodId || activePeriod.id || '';
-    const clean = identifier.toLowerCase().trim();
-    const key = `${pId}_${clean}`;
-
-    if (paymentRecords[key] !== undefined) {
-      return paymentRecords[key];
+  const loadPeriodData = useCallback(async () => {
+    if (!currentStudent) {
+      setPeriods([]);
+      setActivePeriodIdState('');
+      setPaymentRecords({});
+      setExpenses([]);
+      return;
     }
 
-    return { isPaid: false };
+    setIsRefreshing(true);
+    try {
+      const [periodsRes, paymentsRes, expensesRes] = await Promise.all([
+        periodsApi.getAll(),
+        paymentsApi.getAll(),
+        expensesApi.getAll(),
+      ]);
+
+      setPeriods(periodsRes.periods);
+      setActivePeriodIdState(periodsRes.activePeriodId || '');
+
+      const mappedPayments: Record<string, StudentPaymentInfo> = {};
+      for (const p of paymentsRes.payments) {
+        mappedPayments[buildPaymentKey(p.periodId, p.studentId)] = mapApiPaymentToRecord(p);
+      }
+      setPaymentRecords(mappedPayments);
+      setExpenses(expensesRes.expenses);
+    } catch (error) {
+      console.error('Gagal memuat data kas dari PostgreSQL API:', error);
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [currentStudent]);
+
+  const refreshPeriodData = useCallback(async () => {
+    await Promise.all([refreshStudents(), loadPeriodData()]);
+  }, [refreshStudents, loadPeriodData]);
+
+  useEffect(() => {
+    if (!isLoaded) return;
+    loadPeriodData();
+  }, [isLoaded, currentStudent?.id, loadPeriodData]);
+
+  const activePeriod = useMemo(() => {
+    return (
+      periods.find((p) => p.isActive) ||
+      periods.find((p) => p.id === activePeriodId) ||
+      periods[0] ||
+      FALLBACK_EMPTY_PERIOD
+    );
+  }, [periods, activePeriodId]);
+
+  const setActivePeriodId = (id: string) => {
+    setActivePeriodIdState(id);
+    if (!id || id === 'all') return;
+    periodsApi
+      .activate(id)
+      .then(() => loadPeriodData())
+      .catch(console.error);
   };
 
-  const setStudentPaymentStatus = (
+  const getStudentPaymentStatus = useCallback(
+    (identifier?: string, periodId?: string): StudentPaymentInfo => {
+      if (!identifier) return { isPaid: false };
+      const pId = periodId || activePeriod.id || '';
+      if (!pId || pId === 'empty') return { isPaid: false };
+
+      const clean = identifier.trim().toLowerCase();
+      const canonicalStudentId = studentIdByIdentifier.get(clean) || identifier.trim();
+      const key = buildPaymentKey(pId, canonicalStudentId);
+      return paymentRecords[key] || { isPaid: false };
+    },
+    [activePeriod.id, paymentRecords, studentIdByIdentifier]
+  );
+
+  const requestSelfPayment = async (
+    periodId: string,
+    note?: string
+  ): Promise<{ success: boolean; message?: string }> => {
+    try {
+      const res = await paymentsApi.requestSelfPayment(periodId, note);
+      const p = res.payment;
+      setPaymentRecords((prev) => ({
+        ...prev,
+        [buildPaymentKey(p.periodId, p.studentId)]: mapApiPaymentToRecord(p),
+      }));
+      return { success: true };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal mengirim konfirmasi pembayaran.';
+      return { success: false, message };
+    }
+  };
+
+  const setStudentPaymentStatus = async (
     identifier: string,
     isPaid: boolean,
     paidAt?: string,
     periodId?: string,
     isPending?: boolean
-  ) => {
+  ): Promise<{ success: boolean; message?: string }> => {
     const pId = periodId || activePeriod.id || '';
-    if (!pId) return;
-    const clean = identifier.toLowerCase().trim();
-    const key = `${pId}_${clean}`;
-    const timestamp = paidAt || (isPaid ? `${new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })} • ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })} WIB` : undefined);
+    if (!pId || pId === 'empty') {
+      return { success: false, message: 'Periode kas tidak valid.' };
+    }
 
-    setPaymentRecords((prev) => ({
-      ...prev,
-      [key]: {
-        isPaid,
-        isPending: Boolean(isPending),
-        paidAt: timestamp,
-      },
-    }));
-  };
+    const clean = identifier.trim().toLowerCase();
+    const canonicalStudentId = studentIdByIdentifier.get(clean);
 
-  const addNewPeriod = (name: string, cost: string, dueDate?: string) => {
-    // Bersihkan akhiran (Aktif) jika ada
-    const cleanName = name.replace(/\s*\(Aktif\)/i, '').trim();
-    const newId = `periode_${Date.now()}`;
-    const cleanCost = cost.trim() || '15.000';
-    const cleanDueDate = dueDate?.trim() || `${new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}`;
+    const status: 'belum_lunas' | 'pending' | 'lunas' | 'susulan' = isPending
+      ? 'pending'
+      : isPaid
+      ? paidAt?.toLowerCase().includes('susulan')
+        ? 'susulan'
+        : 'lunas'
+      : 'belum_lunas';
 
-    // Nonaktifkan periode sebelumnya dan tandai yang baru sebagai aktif
-    setPeriods((prev) => {
-      const updatedPrev = prev.map((p) => ({
-        ...p,
-        isActive: false,
-        label: p.name,
+    try {
+      const res = await paymentsApi.updateStatus({
+        periodId: pId,
+        studentId: canonicalStudentId,
+        studentIdentifier: canonicalStudentId ? undefined : identifier,
+        status,
+      });
+
+      const p = res.payment;
+      setPaymentRecords((prev) => ({
+        ...prev,
+        [buildPaymentKey(p.periodId, p.studentId)]: mapApiPaymentToRecord(p),
       }));
 
-      const now = Date.now();
-      const newPeriodItem: PeriodItem = {
-        id: newId,
-        name: cleanName,
-        label: `${cleanName} (Aktif)`,
-        cost: cleanCost,
-        dueDate: cleanDueDate,
-        createdAt: now,
-        isActive: true,
-        targetPercent: 0,
-        lunasCount: 0,
-        totalMhs: 35,
-        collected: 'Rp 0',
-        target: `Rp ${((parseInt(cleanCost.replace(/[^0-9]/g, ''), 10) || 15000) * 35).toLocaleString('id-ID')}`,
-      };
+      // Segarkan rekap agregat periode dari PostgreSQL
+      periodsApi
+        .getAll()
+        .then((periodsRes) => {
+          setPeriods(periodsRes.periods);
+          setActivePeriodIdState(periodsRes.activePeriodId || '');
+        })
+        .catch(console.error);
 
-      // Letakkan periode baru di posisi terdepan
-      return [newPeriodItem, ...updatedPrev];
-    });
-
-    setActivePeriodId(newId);
+      return { success: true };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal memperbarui status pembayaran.';
+      return { success: false, message };
+    }
   };
 
-  const updatePeriod = (id: string, name: string, cost: string, dueDate?: string) => {
-    const cleanCost = cost.replace(/[^0-9.]/g, '');
-    const formattedCost = cleanCost.includes('.') ? cleanCost : Number(cleanCost || '0').toLocaleString('id-ID');
-    const targetNumeric = (parseInt(cleanCost.replace(/[^0-9]/g, ''), 10) || 15000) * 35;
-
-    setPeriods((prev) =>
-      prev.map((p) => {
-        if (p.id === id) {
-          return {
-            ...p,
-            name: name.trim() || p.name,
-            cost: formattedCost || p.cost,
-            dueDate: dueDate || p.dueDate,
-            label: p.isActive ? `${name.trim() || p.name} (Aktif)` : (name.trim() || p.name),
-            target: `Rp ${targetNumeric.toLocaleString('id-ID')}`,
-          };
-        }
-        return p;
-      })
-    );
+  const addNewPeriod = async (
+    name: string,
+    cost: string,
+    dueDate?: string
+  ): Promise<{ success: boolean; message?: string }> => {
+    try {
+      const res = await periodsApi.create({ name, cost, dueDate });
+      await loadPeriodData();
+      setActivePeriodIdState(res.period.id);
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Gagal membuat periode kas.';
+      return { success: false, message };
+    }
   };
 
-  const deletePeriod = (id: string) => {
-    setPeriods((prev) => {
-      const filtered = prev.filter((p) => p.id !== id);
-      // Jika list tidak kosong dan tidak ada yang aktif, jadikan elemen pertama aktif
-      const hasActive = filtered.some((p) => p.isActive);
-      if (!hasActive && filtered.length > 0) {
-        filtered[0] = {
-          ...filtered[0],
-          isActive: true,
-          label: filtered[0].label.includes('(Aktif)') ? filtered[0].label : `${filtered[0].name} (Aktif)`,
-        };
-        setActivePeriodId(filtered[0].id);
-      } else if (filtered.length === 0) {
-        setActivePeriodId('all');
-      }
-
-      // Simpan langsung ke AsyncStorage agar sinkron
-      AsyncStorage.setItem(STORAGE_KEYS.PERIODS, JSON.stringify(filtered)).catch(console.error);
-
-      return [...filtered];
-    });
+  const updatePeriod = async (
+    id: string,
+    name: string,
+    cost: string,
+    dueDate?: string
+  ): Promise<{ success: boolean; message?: string }> => {
+    try {
+      await periodsApi.update(id, { name, cost, dueDate });
+      await loadPeriodData();
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Gagal memperbarui periode kas.';
+      return { success: false, message };
+    }
   };
 
-  const deleteAllPeriods = () => {
-    setPeriods([]);
-    setActivePeriodId('all');
-    AsyncStorage.setItem(STORAGE_KEYS.PERIODS, JSON.stringify([])).catch(console.error);
+  const deletePeriod = async (id: string): Promise<{ success: boolean; message?: string }> => {
+    try {
+      await periodsApi.remove(id);
+      await loadPeriodData();
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Gagal menghapus periode kas.';
+      return { success: false, message };
+    }
+  };
+
+  const deleteAllPeriods = async (): Promise<{ success: boolean; message?: string }> => {
+    try {
+      await periodsApi.removeAll();
+      await loadPeriodData();
+      return { success: true };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Gagal menghapus semua periode.';
+      return { success: false, message };
+    }
   };
 
   const resetToDefaultPeriods = () => {
-    setPeriods(DEFAULT_PERIODS);
-    setActivePeriodId('minggu3');
-    setPaymentRecords(DEFAULT_PAYMENT_RECORDS);
+    loadPeriodData().catch(console.error);
   };
 
-  const addExpense = (newExpense: ExpenseItem) => {
-    setExpenses((prev) => [newExpense, ...prev]);
+  const addExpense = async (
+    newExpense: ExpenseItem
+  ): Promise<{ success: boolean; message?: string }> => {
+    try {
+      const res = await expensesApi.create({
+        title: newExpense.title,
+        category: newExpense.category,
+        amount: newExpense.amount,
+        date: newExpense.date,
+        icon: newExpense.icon,
+      });
+      setExpenses((prev) => [res.expense, ...prev]);
+      return { success: true };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal mencatat pengeluaran kas.';
+      return { success: false, message };
+    }
   };
 
-  const updateExpense = (id: string, updated: Partial<ExpenseItem>) => {
-    setExpenses((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, ...updated } : item))
-    );
+  const updateExpense = async (
+    id: string,
+    updated: Partial<ExpenseItem>
+  ): Promise<{ success: boolean; message?: string }> => {
+    try {
+      const res = await expensesApi.update(id, {
+        title: updated.title,
+        category: updated.category,
+        amount: updated.amount,
+        icon: updated.icon,
+      });
+      setExpenses((prev) => prev.map((item) => (item.id === id ? res.expense : item)));
+      return { success: true };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal memperbarui pengeluaran kas.';
+      return { success: false, message };
+    }
   };
 
-  const deleteExpense = (id: string) => {
-    setExpenses((prev) => prev.filter((item) => item.id !== id));
+  const deleteExpense = async (id: string): Promise<{ success: boolean; message?: string }> => {
+    try {
+      await expensesApi.remove(id);
+      setExpenses((prev) => prev.filter((item) => item.id !== id));
+      return { success: true };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal menghapus pengeluaran kas.';
+      return { success: false, message };
+    }
   };
 
-  const deleteAllExpenses = () => {
-    setExpenses([]);
-    AsyncStorage.setItem(STORAGE_KEYS.EXPENSES, JSON.stringify([])).catch(console.error);
+  const deleteAllExpenses = async (): Promise<{ success: boolean; message?: string }> => {
+    try {
+      await expensesApi.removeAll();
+      setExpenses([]);
+      return { success: true };
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Gagal menghapus semua pengeluaran.';
+      return { success: false, message };
+    }
   };
 
   return (
@@ -345,7 +415,10 @@ export const PeriodProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         activePeriod,
         paymentRecords,
         expenses,
+        isRefreshing,
+        refreshPeriodData,
         getStudentPaymentStatus,
+        requestSelfPayment,
         setStudentPaymentStatus,
         addNewPeriod,
         updatePeriod,
